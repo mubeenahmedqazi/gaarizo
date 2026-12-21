@@ -15,10 +15,13 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data        # database files survive container deletion
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      # -h 127.0.0.1 = check over TCP, so the db is "healthy" only when the REAL server is up
+      # (during first-time init Postgres runs a temporary server on a local socket only)
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 20
+      start_period: 10s
     restart: unless-stopped
     networks:
       - gaarizo-net

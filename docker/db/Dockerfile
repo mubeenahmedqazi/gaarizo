@@ -7,5 +7,5 @@ ENV POSTGRES_DB=gaarizo \
     PGDATA=/var/lib/postgresql/data/pgdata
 COPY docker/db/init.sql /docker-entrypoint-initdb.d/01-init.sql
 HEALTHCHECK --interval=5s --timeout=5s --retries=10 \
-  CMD pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" || exit 1
+  CMD pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" || exit 1
 EXPOSE 5432
