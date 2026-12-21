@@ -28,3 +28,4 @@ Thumbs.db
 coverage
 selenium-tests/*.png
 __pycache__
+k8s-secret.yaml

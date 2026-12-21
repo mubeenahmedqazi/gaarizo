@@ -1,13 +1,19 @@
+# Gaarizo 3-tier setup: frontend (Next.js UI) -> backend (API + Prisma) -> db (PostgreSQL)
+# Usage:  docker compose up -d --build      (needs a .env file, see .env.example)
+
 services:
   db:
-    image: postgres:16-alpine
+    build:
+      context: .
+      dockerfile: docker/db/Dockerfile
+    image: ${DOCKERHUB_USER:-gaarizo}/gaarizo-db:latest
     container_name: gaarizo-db
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data        # database files survive container deletion
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -17,25 +23,52 @@ services:
     networks:
       - gaarizo-net
 
-  app:
-    build: .
-    image: gaarizo-app:1.0
-    container_name: gaarizo-app
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile
+    image: ${DOCKERHUB_USER:-gaarizo}/gaarizo-backend:latest
+    container_name: gaarizo-backend
     env_file: .env
     environment:
-      # overrides any DATABASE_URL (e.g. Neon) coming from .env
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      PORT: "4000"
     ports:
-      - "80:3000"
+      - "4000:4000"                              # optional: lets you test the API directly
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/health || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
       start_period: 40s
+    restart: unless-stopped
+    networks:
+      - gaarizo-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend/Dockerfile
+      args:
+        BACKEND_URL: http://backend:4000          # service name = DNS name on gaarizo-net
+    image: ${DOCKERHUB_USER:-gaarizo}/gaarizo-frontend:latest
+    container_name: gaarizo-frontend
+    environment:
+      JWT_SECRET: ${JWT_SECRET}                  # needed to protect /post-ad, /my-ads, /admin
+    ports:
+      - "80:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
     restart: unless-stopped
     networks:
       - gaarizo-net
