@@ -1,5 +1,8 @@
 -- Runs once, only when the data volume is empty (first start).
--- Tables are created later by the backend with "prisma migrate deploy".
-SET timezone = 'Asia/Karachi';
-CREATE TABLE IF NOT EXISTS db_info (created_at TIMESTAMPTZ DEFAULT now(), note TEXT);
-INSERT INTO db_info (note) VALUES ('Gaarizo database initialised');
+-- Sets the database time zone. It must NOT create any tables: the backend creates
+-- all tables itself with "prisma migrate deploy", which needs an empty schema.
+DO $$
+BEGIN
+  EXECUTE format('ALTER DATABASE %I SET timezone TO %L', current_database(), 'Asia/Karachi');
+END
+$$;
