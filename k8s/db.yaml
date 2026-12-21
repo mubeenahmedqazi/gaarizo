@@ -25,7 +25,7 @@ spec:
     spec:
       containers:
         - name: db
-          image: DOCKERHUB_USER/gaarizo-db:latest
+          image: mubeenahmed/gaarizo-db:latest
           ports:
             - containerPort: 5432
           env:

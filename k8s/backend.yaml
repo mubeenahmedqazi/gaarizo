@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: DOCKERHUB_USER/gaarizo-backend:latest
+          image: mubeenahmed/gaarizo-backend:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 4000
