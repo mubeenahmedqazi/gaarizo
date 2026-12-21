@@ -1,0 +1,132 @@
+name: Gaarizo CI/CD
+
+# Task B2: runs on every push to main and on every pull request to main
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+
+jobs:
+  # ---------------------------------------------------------------- Stage 1
+  build:
+    name: 1. Build (frontend + backend)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build backend (API + Prisma client)
+        run: npm run build
+      - name: Build frontend (UI with /api forwarded to the backend)
+        run: BACKEND_URL=http://backend:4000 npm run build
+
+  # ---------------------------------------------------------------- Stage 2
+  test:
+    name: 2. Automated tests (API + Selenium)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create .env for the test run
+        run: |
+          cp .env.example .env
+          sed -i 's/^JWT_SECRET=.*/JWT_SECRET=ci_test_secret_123456789/' .env
+      - name: Start all three containers
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Show containers
+        run: docker compose ps
+      - name: API test (frontend -> backend -> database)
+        run: |
+          curl -fsS http://localhost/api/health | tee health.json
+          grep -q '"db":"connected"' health.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Selenium UI tests (headless Chrome)
+        run: |
+          pip install -r selenium-tests/requirements.txt
+          python selenium-tests/test_final.py http://localhost
+      - name: Save Selenium screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-screenshots
+          path: selenium-tests/*.png
+      - name: Logs if something failed
+        if: failure()
+        run: docker compose logs --tail 80
+
+  # ---------------------------------------------------------------- Stage 3
+  push:
+    name: 3. Docker build and push (Docker Hub)
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build and push frontend
+        run: |
+          docker build -f docker/frontend/Dockerfile --build-arg BACKEND_URL=http://backend:4000 \
+            -t $DOCKERHUB_USER/gaarizo-frontend:latest -t $DOCKERHUB_USER/gaarizo-frontend:${{ github.sha }} .
+          docker push --all-tags $DOCKERHUB_USER/gaarizo-frontend
+      - name: Build and push backend
+        run: |
+          docker build -f docker/backend/Dockerfile \
+            -t $DOCKERHUB_USER/gaarizo-backend:latest -t $DOCKERHUB_USER/gaarizo-backend:${{ github.sha }} .
+          docker push --all-tags $DOCKERHUB_USER/gaarizo-backend
+      - name: Build and push database
+        run: |
+          docker build -f docker/db/Dockerfile \
+            -t $DOCKERHUB_USER/gaarizo-db:latest -t $DOCKERHUB_USER/gaarizo-db:${{ github.sha }} .
+          docker push --all-tags $DOCKERHUB_USER/gaarizo-db
+
+  # ---------------------------------------------------------------- Stage 4
+  deploy:
+    name: 4. Deploy to Kubernetes (kind cluster)
+    needs: push
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create Kubernetes cluster (Kubernetes in Docker)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: gaarizo
+      - name: Create secret
+        run: |
+          kubectl create secret generic gaarizo-secrets \
+            --from-literal=POSTGRES_USER=gaarizo \
+            --from-literal=POSTGRES_PASSWORD=ci_db_pass \
+            --from-literal=POSTGRES_DB=gaarizo \
+            --from-literal=DATABASE_URL=postgresql://gaarizo:ci_db_pass@db:5432/gaarizo \
+            --from-literal=JWT_SECRET=ci_test_secret_123456789 \
+            --from-literal=ADMIN_NAME="Gaarizo Admin" \
+            --from-literal=ADMIN_EMAIL=admin@gaarizo.pk \
+            --from-literal=ADMIN_PASSWORD=Admin@123
+      - name: Deploy images from Docker Hub
+        run: |
+          sed -i "s#DOCKERHUB_USER#$DOCKERHUB_USER#g" k8s/*.yaml
+          kubectl apply -f k8s/
+          kubectl rollout status deployment/db --timeout=180s
+          kubectl rollout status deployment/backend --timeout=300s
+          kubectl rollout status deployment/frontend --timeout=180s
+      - name: Verify deployment
+        run: |
+          kubectl get pods -o wide
+          kubectl get svc
+          kubectl port-forward svc/frontend 8080:3000 &
+          sleep 5
+          curl -fsS http://localhost:8080/api/health
